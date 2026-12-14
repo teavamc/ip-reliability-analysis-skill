@@ -1,0 +1,42 @@
+name: Capture report demo
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/report-preview.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Render the committed offline demo
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p docs
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --headless --no-sandbox --disable-gpu --disable-background-networking --hide-scrollbars --window-size=1120,920 --screenshot="$PWD/docs/report-preview.png" "file://$PWD/demo.html"
+          test -s docs/report-preview.png
+          python3 - <<'PY'
+          from pathlib import Path
+          rd = Path("README.md")
+          original = rd.read_text(encoding="utf-8")
+          heading = "## Report preview\n\n"
+          assert heading in original
+          image = "![Full screenshot of the generated HTML demo: summary, address and network context, reputation evidence, coverage gaps, and interpretation](docs/report-preview.png)\n\n"
+          if image not in original:
+              rd.write_text(original.replace(heading, heading + image, 1), encoding="utf-8")
+          PY
+      - name: Publish screenshot in README
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- docs/report-preview.png README.md
+          git diff --cached --quiet && exit 0
+          git commit -m "Show the actual HTML demo screenshot in README"
+          git push origin HEAD:main
