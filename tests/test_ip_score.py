@@ -25,7 +25,7 @@ class ScoreTests(unittest.TestCase):
             return {"data":{"abuseConfidenceScore":0,"totalReports":0}}
         result=m.collect(self.args(reputation=True),fake,lambda name:"mock-key")
         output=m.render(result)
-        self.assertIn("0/100",output)
+        self.assertIn('max="100" value="0"',output)
         self.assertIn("8.8.8.x",output)
         self.assertNotIn("8.8.8.8",output)
         self.assertNotIn("mock-key",output)
@@ -44,6 +44,17 @@ class ScoreTests(unittest.TestCase):
             m.public_ip("192.168.1.1")
     def test_html_escaped(self):
         self.assertNotIn("<script>",m.render((None,"<script>",None,None,"unknown")))
+    def test_missing_metrics_use_labeled_placeholders(self):
+        output=m.render((None, "No source", None, None, "not requested"))
+        self.assertIn("No score",output)
+        self.assertIn("Not measured in this version",output)
+        self.assertNotIn('<meter',output)
+    def test_provider_metadata_is_escaped(self):
+        output=m.render(("8.8.8.8","fixture",4,1,"fixture",{"country":"ZZ","network":"<em>unsafe</em>","last":"2026-12-13"}))
+        self.assertIn("ZZ",output)
+        self.assertIn("&lt;em&gt;unsafe&lt;/em&gt;",output)
+        self.assertIn("2026-12-13",output)
+        self.assertNotIn("<em>unsafe</em>",output)
     def test_demo_cli(self):
         with tempfile.TemporaryDirectory() as d:
             target=Path(d)/"report.html"

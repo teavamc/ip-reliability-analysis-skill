@@ -50,7 +50,7 @@ def failure(exc):
 
 def collect(args, fetch=get_json, getenv=os.getenv):
     if args.demo:
-        return ("192.0.2.42", "Demo fixture; no network", 24, 3, "Synthetic score")
+        return ("192.0.2.42", "Demo fixture; no network", 24, 3, "Synthetic score", {})
     try:
         ip = args.ip or public_ip(fetch("https://api64.ipify.org?format=json")["ip"])
     except (OSError, ValueError, KeyError, TypeError) as exc:
@@ -70,38 +70,88 @@ def collect(args, fetch=get_json, getenv=os.getenv):
         score, reports = data["abuseConfidenceScore"], data["totalReports"]
         if type(score) is not int or not 0 <= score <= 100 or type(reports) is not int or reports < 0:
             raise ValueError("invalid score")
-        return (ip, source, score, reports, "AbuseIPDB · last 30 days")
+        meta = {}
+        for label, field in (("country", "countryCode"), ("network", "usageType"), ("last", "lastReportedAt")):
+            item = data.get(field)
+            if isinstance(item, str) and item.strip():
+                meta[label] = item.strip()[:120]
+        return (ip, source, score, reports, "AbuseIPDB · last 30 days", meta)
     except (OSError, ValueError, KeyError, TypeError) as exc:
         return (ip, source, None, None, "AbuseIPDB: " + failure(exc))
 
 def render(result, reveal=False, demo=False):
-    ip, source, score, reports, status = result
+    ip, source, score, reports, status, *optional = result
+    meta = optional[0] if optional else {}
     now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    score_text = "Unknown" if score is None else f"{score}/100"
-    rows = (
-        ("Mode", "DEMO · synthetic only" if demo else "LIVE"),
-        ("Exit or target IP", masked(ip, reveal)),
-        ("IP source", source),
-        ("Reported abuse score", score_text),
-        ("Report count", "Unknown" if reports is None else str(reports)),
-        ("Reputation source / status", status),
-        ("Generated (UTC)", now),
-    )
-    details = "".join(f"<tr><th scope='row'>{html.escape(k)}</th><td>{html.escape(v)}</td></tr>" for k, v in rows)
+    def esc(value):
+        return html.escape(str(value))
+    def missing(label="Not available"):
+        return f'<span class="skeleton" aria-hidden="true"></span><span class="missing">{esc(label)}</span>'
+    def value(x):
+        return esc(x) if x is not None and x != "" else missing()
+    def rows(items):
+        return "".join(f"<dt>{esc(k)}</dt><dd>{v}</dd>" for k, v in items)
+    if score is None:
+        conclusion = "Reputation could not be assessed"
+        summary = "No score was returned. Missing evidence is not a score of zero."
+        followup = "Review the lookup status. Run the reputation check with an authorized key if it was not requested or configured."
+    elif score == 0:
+        conclusion = "Provider returned an abuse score of zero"
+        summary = "A zero from this source does not certify safety or decide whether a service will accept the IP."
+        followup = "Use another independently verified signal if you need to make a consequential decision."
+    else:
+        conclusion = "Provider returned a non-zero abuse score"
+        summary = "Read the score together with the report count and date. It is a provider signal, not a verdict about the current operator."
+        followup = "Check the latest report date before drawing a conclusion. Shared or reassigned addresses can reflect earlier users."
+    scope = rows((
+        ("Address", esc(masked(ip, reveal)) if ip else missing("Not detected")),
+        ("IP version", f"IPv{ipaddress.ip_address(ip).version}" if ip else missing()),
+        ("Address source", esc(source)),
+        ("Country", value(meta.get("country"))),
+        ("Network type", value(meta.get("network"))),
+        ("Generated (UTC)", esc(now)),
+    ))
+    evidence = rows((
+        ("Reputation source / status", esc(status)),
+        ("Lookback", "30 days (scenario)" if demo else ("30 days (requested)" if score is not None else missing("No result"))),
+        ("Most recent report", value(meta.get("last"))),
+    ))
+    unmeasured = rows((k, missing("Not measured in this version")) for k in (
+        "Routing / ASN", "Latency and packet loss", "Multi-run egress stability", "Cross-provider comparison",
+    ))
+    score_content = missing("No score") if score is None else f'{score}<small> / 100</small><meter aria-label="Provider-reported abuse score" min="0" max="100" value="{score}">{score}</meter>'
+    count_content = missing("No count") if reports is None else str(reports)
+    mode = "DEMO · Synthetic data · No network" if demo else "Live · Recorded observations"
     return f"""<!doctype html>
-<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>IP Score Report</title>
+<title>IP Reliability Report</title>
 <style>
-body{{background:#f5f7fb;color:#192234;font:16px/1.55 system-ui,sans-serif;margin:0}}
-main{{max-width:720px;margin:8vh auto;padding:24px}}h1{{font-size:clamp(32px,8vw,52px);margin:.1em 0}}
-table{{border-collapse:collapse;width:100%;background:white;border:1px solid #e0e5ed}}
-td,th{{padding:12px;text-align:left;border-bottom:1px solid #e0e5ed;overflow-wrap:anywhere}}
-p{{color:#44516c}}
-</style><main><p>NETWORK REPUTATION SNAPSHOT</p><h1>IP Score Report</h1>
-<table aria-label="Measurement summary">{details}</table>
-<p>Higher scores indicate more provider-reported abuse. Zero is not a safety certification.
-This does not assess account eligibility, service availability, or all traffic routes.</p></main></html>"""
+*{{box-sizing:border-box}}body{{margin:0;background:#f4f6fa;color:#182538;font:16px/1.55 system-ui,sans-serif}}
+main{{width:min(calc(100% - 36px),1000px);margin:48px auto}}h1{{font-size:clamp(36px,6vw,64px);letter-spacing:-.05em;line-height:1.05;margin:.2em 0 .3em}}h2{{font-size:22px;line-height:1.3;margin:0 0 .7em}}p{{margin:.4em 0;color:#455671}}
+.kicker{{font-size:13px;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:#365485}}
+.hero,.card{{padding:26px;border:1px solid #dbe4f0;border-radius:18px;background:#fff}}
+.hero{{background:linear-gradient(145deg,#edf3ff,#fff 78%);margin-bottom:16px}}.hero>p{{max-width:66ch}}
+.grid{{display:grid;grid-template-columns:1fr 1fr;gap:16px}}.wide{{grid-column:1/-1}}
+.metrics{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}}
+.tile{{background:#f3f6fb;border-radius:12px;padding:16px;min-width:0}}.tile span:first-child{{display:block;color:#455671;font-size:13px}}.tile strong{{display:block;font-size:28px;margin-top:6px}}.tile small{{font-size:14px;color:#455671}}
+meter{{width:100%;height:9px;display:block;margin-top:8px;accent-color:#365485}}
+dl{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);margin:0;gap:0}}
+dt,dd{{padding:10px 0;margin:0;border-bottom:1px solid #e7edf4;overflow-wrap:anywhere}}dt{{font-weight:620;padding-right:10px}}dd{{color:#455671}}
+.skeleton{{display:inline-block;width:48px;height:9px;border-radius:20px;background:#e0e7f1;margin-right:8px;vertical-align:middle}}.missing{{font:500 13px/1.4 system-ui,sans-serif;color:#53637b}}
+@media(max-width:680px){{main{{margin:18px auto}}.grid{{grid-template-columns:1fr}}.hero,.card{{padding:19px}}}}
+</style></head><body><main>
+<header class="hero"><div class="kicker">{mode}</div><h1>IP Reliability Report</h1>
+<h2>{conclusion}</h2><p>{summary}</p></header>
+<div class="grid">
+<section class="card"><h2>01 · Address and network context</h2><dl>{scope}</dl></section>
+<section class="card"><h2>02 · Reputation evidence</h2><div class="metrics">
+<div class="tile"><span>Abuse confidence</span><strong>{score_content}</strong></div>
+<div class="tile"><span>Reports in window</span><strong>{count_content}</strong></div></div><dl>{evidence}</dl></section>
+<section class="card"><h2>03 · Coverage gaps</h2><p>These placeholder blocks are deliberate. No values were collected.</p><dl>{unmeasured}</dl></section>
+<section class="card"><h2>04 · Interpretation &amp; next step</h2><p>{followup}</p>
+<p>This report does not establish speed, geographic accuracy, account eligibility, or service availability. Egress IP detection represents the route of the running Python process only.</p></section>
+</div></main></body></html>"""
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)

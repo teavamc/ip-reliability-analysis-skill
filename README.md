@@ -22,9 +22,18 @@ Set `ABUSEIPDB_API_KEY` in your environment first to get a score. On Windows, re
 
 ## Report preview
 
-![Example HTML report showing a masked IP, abuse score, report count, source and timestamp](docs/report-preview.svg)
+[Open the complete example HTML](demo.html) · Download it from GitHub and open it locally for the styled layout. All values in this example are synthetic; nothing was queried.
 
-Shown with synthetic data. To see the actual output, [download the offline example](demo.html) and open it in your browser.
+> **DEMO · Provider returned a non-zero abuse score.** A score of **24 / 100** with **3 reports** in the example window is a provider signal, not a security or reliability verdict.
+
+| Report section | Example content | What it tells you |
+| --- | --- | --- |
+| **01 · Address and network context** | `192.0.2.x` · IPv4 · demo fixture. Country and network type: ▰ Not available | Which address was checked, how it was obtained, and what the source knows about it. |
+| **02 · Reputation evidence** | 24/100 · 3 reports · 30-day example · latest report: ▰ Not available | The score and supporting evidence, with the lookup provider and time window. |
+| **03 · Coverage gaps** | ▰ Routing / ASN · ▰ Latency and packet loss · ▰ Egress stability · ▰ Cross-provider comparison | Visible skeleton blocks mark tests this version did not run. No fabricated scores or charts. |
+| **04 · Interpretation & next step** | Check the last report date and consider whether the address is shared or recently reassigned. | What the evidence supports and what it cannot establish. |
+
+Missing data stays labeled **Not available** or **Not measured**. A missing score is never shown as zero.
 
 ## Use with Codex or another agent
 
