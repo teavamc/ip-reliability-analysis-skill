@@ -1,6 +1,6 @@
 ---
-name: ip-score
-description: Check a user-authorized public IP or current process egress for reported abuse reputation and produce a standalone HTML report. Use for IP score or egress reputation checks, not access control or service eligibility tests.
+name: ip-reliability-analysis
+description: Check public IP reputation or outbound egress IP, look up an AbuseIPDB abuse score, and generate a standalone HTML report. Use for IP reliability analysis, IP score, IP 信誉分, or 出口 IP 检测; not for account eligibility or service access tests.
 ---
 
 1. Use `scripts/ip_score.py` from this skill's root. Use `--demo` for offline verification.
