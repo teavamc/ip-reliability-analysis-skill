@@ -1,6 +1,8 @@
-# IP Score Skill
+# IP Reliability Analysis Skill
 
-A small, harness-friendly CLI that checks a public IP's reported abuse reputation and produces a standalone HTML report. Contributions and bug reports are welcome. Please use synthetic or masked addresses in issues.
+A Python CLI and reusable Agent Skill for public IP reputation checks, abuse score lookups, and outbound (egress) IP diagnostics. It generates a standalone HTML report with a masked address, provider score, report count, and source status.
+
+中文：检测公网出口 IP、查询 AbuseIPDB IP 信誉分，并生成本地 HTML 报告。适合 Codex 或支持 `SKILL.md` 的 Agent Harness。欢迎提 Issue 或 PR，示例请用模拟或已遮盖的地址。
 
 ## One-command run
 
@@ -24,10 +26,14 @@ Set `ABUSEIPDB_API_KEY` in your environment first to get a score. On Windows, re
 
 Shown with synthetic data. To see the actual output, [download the offline example](demo.html) and open it in your browser.
 
-## Give this to your harness
+## Use with Codex or another agent
 
-Point it at [SKILL.md](SKILL.md) together with the repository folder:
+Clone or download the repository. Give your agent [SKILL.md](SKILL.md) together with `scripts/ip_score.py` (or point it at the whole repository). In a skill-aware harness, install the folder using that harness's usual skill mechanism and select `ip-reliability-analysis`.
 
-> Use the ip-score skill to check my current egress IP and generate an HTML report. Ask before a live third-party lookup if I have not already authorized one. Never upload the report.
+> Read `SKILL.md` and use `ip-reliability-analysis` to generate a local HTML report. Start with `--demo`; use live third-party lookups only if I authorize them. Keep the IP masked and do not upload the report.
+
+### What does the score measure?
+
+It is the provider's reported abuse confidence (0–100), not a universal reliability, network speed, VPN detection, or service-eligibility score. Without a live reputation lookup the score is unknown. A zero is not a safety certification.
 
 The example and the runner contain no traffic captured from a real machine.
