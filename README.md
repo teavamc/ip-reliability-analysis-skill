@@ -22,6 +22,8 @@ Set `ABUSEIPDB_API_KEY` in your environment first to get a score. On Windows, re
 
 ## Report preview
 
+![Full screenshot of the generated HTML demo: summary, address and network context, reputation evidence, coverage gaps, and interpretation](docs/report-preview.png)
+
 [Open the complete example HTML](demo.html) · Download it from GitHub and open it locally for the styled layout. All values in this example are synthetic; nothing was queried.
 
 > **DEMO · Provider returned a non-zero abuse score.** A score of **24 / 100** with **3 reports** in the example window is a provider signal, not a security or reliability verdict.
