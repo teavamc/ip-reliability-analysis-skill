@@ -18,6 +18,12 @@ Set `ABUSEIPDB_API_KEY` in your environment first to get a score. On Windows, re
 - Live auto-detection queries [ipify](https://www.ipify.org/). `--reputation` sends the selected IP to [AbuseIPDB](https://docs.abuseipdb.com/). No upload of reports and no third-party lookup in demo mode. The report masks IPs by default; `--show-ip` is opt-in.
 - A score is a provider's 30-day signal, not a guarantee. Unknown is never treated as zero. A test reflects the network route of the process running it, not necessarily your browser's route.
 
+## Report preview
+
+![Example HTML report showing a masked IP, abuse score, report count, source and timestamp](docs/report-preview.svg)
+
+Shown with synthetic data. To see the actual output, [download the offline example](demo.html) and open it in your browser.
+
 ## Give this to your harness
 
 Point it at [SKILL.md](SKILL.md) together with the repository folder:
