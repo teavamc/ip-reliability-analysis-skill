@@ -1,179 +1,274 @@
 #!/usr/bin/env python3
-"""Report public egress IP and a provider-reported abuse score."""
 import argparse
+import concurrent.futures
 import datetime as dt
 import html
 import ipaddress
-import json
+import math
 import os
 from pathlib import Path
+import shutil
+import statistics
+import subprocess
 import sys
-from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+import time
+from urllib.parse import urlsplit
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
+ROOT = Path(__file__).resolve().parents[1]
+TARGETS = (
+    ("ChatGPT 检测页", "https://chatgpt.com/cdn-cgi/trace", 200, True),
+    ("Cloudflare", "https://www.cloudflare.com/cdn-cgi/trace", 200, True),
+    ("OpenAI API", "https://api.openai.com/v1/models", 401, False),
+    ("Codex", "https://chatgpt.com/backend-api/codex/models", 401, False),
+)
+PRODUCTS = (
+    ("Gemini", "https://gemini.google.com/", 200, False),
+    ("ChatGPT", "https://chatgpt.com/", 200, False),
+    TARGETS[3],
+    ("Claude", "https://claude.ai/", 200, False),
+)
+COLORS = ("#bd1031", "#f36a59", "#751539", "#8a696e")
+RULE = """在你实际想测的设备和代理环境运行：
+python3 scripts/ip_score.py --live --output ip-health.html
 
-def get_json(url, headers=None):
-    request = Request(url, headers={"Accept": "application/json", **(headers or {})})
-    with build_opener(NoRedirect()).open(request, timeout=8) as response:
-        payload = response.read(65537)
-        if len(payload) > 65536:
-            raise ValueError("provider response exceeds size cap")
-        data = json.loads(payload)
-        if not isinstance(data, dict):
-            raise ValueError("invalid provider response")
-        return data
+不改设备或代理设置，不带登录凭证，不跟随跳转。
+每个主要入口最多 20 次，间隔 3 秒，单次超时 9 秒；403 或 429 停止该组。
+401 对模型列表是预期匿名响应，不代表登录、调用模型或 Codex 任务已通过。
+仅从 trace 识别出口；无法观测的 IP、风险和真实产品体验留空，不沿用旧数据。"""
 
-def public_ip(text):
-    ip = ipaddress.ip_address(text)
-    if not ip.is_global or ip.is_multicast:
-        raise ValueError("not a public unicast IP")
-    return str(ip)
+def extract_ip(body):
+    for line in body.splitlines():
+        if line.startswith("ip="):
+            try:
+                value = ipaddress.ip_address(line[3:].strip())
+                return str(value) if value.is_global else None
+            except ValueError:
+                return None
+    return None
 
-def masked(ip, reveal):
-    if not ip or reveal:
-        return ip or "Unknown"
-    value = ipaddress.ip_address(ip)
-    if value.version == 4:
-        return ip.rsplit(".", 1)[0] + ".x"
-    return ipaddress.ip_network(ip + "/48", strict=False).with_prefixlen + " (masked)"
-
-def failure(exc):
-    if isinstance(exc, HTTPError):
-        return f"HTTP {exc.code}"
-    if isinstance(exc, (TimeoutError, URLError)):
-        return "Connection failed or timed out"
-    return "Unexpected provider response"
-
-def collect(args, fetch=get_json, getenv=os.getenv):
-    if args.demo:
-        return ("192.0.2.42", "Demo fixture; no network", 24, 3, "Synthetic score", {})
+def probe(target, runner=subprocess.run):
+    _, url, _, trace = target
+    sink = "-" if trace else os.devnull
+    cmd = ["curl", "-q", "-sS", "--proto", "=https", "--connect-timeout", "5",
+           "--max-time", "9", "--max-filesize", "2097152", "-o", sink,
+           "-w", "\n%{http_code} %{time_starttransfer} %{time_total}", url]
     try:
-        ip = args.ip or public_ip(fetch("https://api64.ipify.org?format=json")["ip"])
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return (None, "ipify: " + failure(exc), None, None, "Not checked")
-    source = "User-supplied IP" if args.ip else "ipify: IP seen from this process"
-    if not args.reputation:
-        return (ip, source, None, None, "Not requested")
-    key = getenv("ABUSEIPDB_API_KEY")
-    if not key:
-        return (ip, source, None, None, "Missing ABUSEIPDB_API_KEY")
-    try:
-        data = fetch(
-            "https://api.abuseipdb.com/api/v2/check?" +
-            urlencode({"ipAddress": ip, "maxAgeInDays": 30}),
-            {"Key": key},
-        )["data"]
-        score, reports = data["abuseConfidenceScore"], data["totalReports"]
-        if type(score) is not int or not 0 <= score <= 100 or type(reports) is not int or reports < 0:
-            raise ValueError("invalid score")
-        meta = {}
-        for label, field in (("country", "countryCode"), ("network", "usageType"), ("last", "lastReportedAt")):
-            item = data.get(field)
-            if isinstance(item, str) and item.strip():
-                meta[label] = item.strip()[:120]
-        return (ip, source, score, reports, "AbuseIPDB · last 30 days", meta)
-    except (OSError, ValueError, KeyError, TypeError) as exc:
-        return (ip, source, None, None, "AbuseIPDB: " + failure(exc))
+        result = runner(cmd, capture_output=True, text=True, errors="replace", timeout=11)
+        body, _, metrics = result.stdout.rpartition("\n")
+        status, first, total = metrics.split()
+        status = int(status)
+        return (status, round(float(first) * 1000) if status else None,
+                round(float(total) * 1000), extract_ip(body) if trace and status == 200 else None,
+                "超时" if result.returncode == 28 else ("传输未完成" if result.returncode else ""))
+    except subprocess.TimeoutExpired:
+        return 0, None, None, None, "超时"
+    except ValueError:
+        return 0, None, None, None, "无有效响应"
 
-def render(result, reveal=False, demo=False):
-    ip, source, score, reports, status, *optional = result
-    meta = optional[0] if optional else {}
-    now = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
-    def esc(value):
-        return html.escape(str(value))
-    def missing(label="Not available"):
-        return f'<span class="skeleton" aria-hidden="true"></span><span class="missing">{esc(label)}</span>'
-    def value(x):
-        return esc(x) if x is not None and x != "" else missing()
-    def rows(items):
-        return "".join(f"<dt>{esc(k)}</dt><dd>{v}</dd>" for k, v in items)
-    if score is None:
-        conclusion = "Reputation could not be assessed"
-        summary = "No score was returned. Missing evidence is not a score of zero."
-        followup = "Review the lookup status. Run the reputation check with an authorized key if it was not requested or configured."
-    elif score == 0:
-        conclusion = "Provider returned an abuse score of zero"
-        summary = "A zero from this source does not certify safety or decide whether a service will accept the IP."
-        followup = "Use another independently verified signal if you need to make a consequential decision."
-    else:
-        conclusion = "Provider returned a non-zero abuse score"
-        summary = "Read the score together with the report count and date. It is a provider signal, not a verdict about the current operator."
-        followup = "Check the latest report date before drawing a conclusion. Shared or reassigned addresses can reflect earlier users."
-    scope = rows((
-        ("Address", esc(masked(ip, reveal)) if ip else missing("Not detected")),
-        ("IP version", f"IPv{ipaddress.ip_address(ip).version}" if ip else missing()),
-        ("Address source", esc(source)),
-        ("Country", value(meta.get("country"))),
-        ("Network type", value(meta.get("network"))),
-        ("Generated (UTC)", esc(now)),
-    ))
-    evidence = rows((
-        ("Reputation source / status", esc(status)),
-        ("Lookback", "30 days (scenario)" if demo else ("30 days (requested)" if score is not None else missing("No result"))),
-        ("Most recent report", value(meta.get("last"))),
-    ))
-    unmeasured = rows((k, missing("Not measured in this version")) for k in (
-        "Routing / ASN", "Latency and packet loss", "Multi-run egress stability", "Cross-provider comparison",
-    ))
-    score_content = missing("No score") if score is None else f'{score}<small> / 100</small><meter aria-label="Provider-reported abuse score" min="0" max="100" value="{score}">{score}</meter>'
-    count_content = missing("No count") if reports is None else str(reports)
-    mode = "DEMO · Synthetic data · No network" if demo else "Live · Recorded observations"
-    return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
-<title>IP Reliability Report</title>
-<style>
-*{{box-sizing:border-box}}body{{margin:0;background:#f4f6fa;color:#182538;font:16px/1.55 system-ui,sans-serif}}
-main{{width:min(calc(100% - 36px),1000px);margin:48px auto}}h1{{font-size:clamp(36px,6vw,64px);letter-spacing:-.05em;line-height:1.05;margin:.2em 0 .3em}}h2{{font-size:22px;line-height:1.3;margin:0 0 .7em}}p{{margin:.4em 0;color:#455671}}
-.kicker{{font-size:13px;font-weight:750;letter-spacing:.12em;text-transform:uppercase;color:#365485}}
-.hero,.card{{padding:26px;border:1px solid #dbe4f0;border-radius:18px;background:#fff}}
-.hero{{background:linear-gradient(145deg,#edf3ff,#fff 78%);margin-bottom:16px}}.hero>p{{max-width:66ch}}
-.grid{{display:grid;grid-template-columns:1fr 1fr;gap:16px}}.wide{{grid-column:1/-1}}
-.metrics{{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}}
-.tile{{background:#f3f6fb;border-radius:12px;padding:16px;min-width:0}}.tile span:first-child{{display:block;color:#455671;font-size:13px}}.tile strong{{display:block;font-size:28px;margin-top:6px}}.tile small{{font-size:14px;color:#455671}}
-meter{{width:100%;height:9px;display:block;margin-top:8px;accent-color:#365485}}
-dl{{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);margin:0;gap:0}}
-dt,dd{{padding:10px 0;margin:0;border-bottom:1px solid #e7edf4;overflow-wrap:anywhere}}dt{{font-weight:620;padding-right:10px}}dd{{color:#455671}}
-.skeleton{{display:inline-block;width:48px;height:9px;border-radius:20px;background:#e0e7f1;margin-right:8px;vertical-align:middle}}.missing{{font:500 13px/1.4 system-ui,sans-serif;color:#53637b}}
-@media(max-width:680px){{main{{margin:18px auto}}.grid{{grid-template-columns:1fr}}.hero,.card{{padding:19px}}}}
+def group(target, attempts, delay):
+    records = []
+    for i in range(attempts):
+        if i:
+            time.sleep(delay)
+        records.append(probe(target))
+        if records[-1][0] in (403, 429):
+            break
+    return records
+
+def demo():
+    sequence = "BBABAABBBABBBBAAAABB"
+    groups = []
+    for j, (_, _, status, trace) in enumerate(TARGETS):
+        rows = []
+        for i, letter in enumerate(sequence):
+            first = (520 if letter == "A" else 880) + (i * 97 + j * 53) % 310
+            # Standalone fixture uses only documentation-range addresses.
+            ip = ("192.0.2.1" if letter == "A" else "192.0.2.2") if j == 0 else ("192.0.2.3" if trace else None)
+            rows.append((status, first, first + 36, ip, ""))
+        groups.append(rows)
+    return groups, [(200, 650, 700, None, ""), (200, 880, 960, None, ""),
+                    (401, 990, 1060, None, ""), (403, 730, 800, None, "")]
+
+def expected(row, target):
+    return row[0] == target[2] and not row[4] and (not target[3] or bool(row[3]))
+
+def pct(num, den):
+    return f"{num / den:.0%}" if den else "未测"
+
+def fmt(value):
+    return f"{value:g} ms" if value is not None else "—"
+
+def valid_times(rows, target):
+    return [r[1] for r in rows if r[1] is not None and expected(r, target)]
+
+def median(values):
+    return statistics.median(values) if values else None
+
+def quantile(values):
+    return sorted(values)[math.ceil(.95 * len(values)) - 1] if values else None
+
+def chart(groups):
+    traces = [[r[1] if expected(r,t) else None for r in rows] for t, rows in zip(TARGETS, groups)]
+    values = [v for row in traces for v in row if v is not None]
+    if not values:
+        return "<p>没有可绘制的预期响应。</p>"
+    top = max(1000, math.ceil(max(values) / 500) * 500)
+    count = max(len(row) for row in traces)
+    def point(i, v):
+        return 55 + i * 880 / max(1, count - 1), 242 - v * 205 / top
+    svg = ['<svg id="chart" viewBox="0 0 970 276" role="img" aria-label="各轮首字节耗时折线">']
+    for i in range(5):
+        tick = top * i / 4
+        yy = 242 - i * 205 / 4
+        svg.append(f'<path d="M55 {yy}H935" stroke="#ecdcdc"/><text x="49" y="{yy+4}" text-anchor="end" font-size="11">{tick:g}</text>')
+    for i in range(count):
+        xx, _ = point(i, 0)
+        if count <= 20 or not i % 5:
+            svg.append(f'<text x="{xx}" y="260" text-anchor="middle" font-size="11">{i+1}</text>')
+    for target, line, color in zip(TARGETS, traces, COLORS):
+        prev = None
+        for i, v in enumerate(line):
+            if v is None:
+                prev = None
+                continue
+            x, y = point(i, v)
+            if prev:
+                svg.append(f'<line x1="{prev[0]}" y1="{prev[1]}" x2="{x}" y2="{y}" stroke="{color}" stroke-width="2"/>')
+            svg.append(f'<circle cx="{x}" cy="{y}" r="4" fill="{color}" tabindex="0"><title>{target[0]} · 第 {i+1} 轮 · {v} ms</title></circle>')
+            prev = (x, y)
+    return "".join(svg) + "</svg><div class='legend'>" + "".join(
+        f"<b style='--c:{c}'>{t[0]}</b>" for t, c in zip(TARGETS, COLORS)) + "</div>"
+
+def table(heads, rows):
+    def cells(tag, values):
+        return "".join(f"<{tag}>{html.escape(str(v))}</{tag}>" for v in values)
+    return "<div class='scroll'><table><thead><tr>" + cells("th", heads) + "</tr></thead><tbody>" + "".join(
+        "<tr>" + cells("td", row) + "</tr>" for row in rows) + "</tbody></table></div>"
+
+def score(row):
+    status, first, _, _, err = row
+    if not status or err:
+        return "未评分"
+    return 40 + {200: 40, 401: 10}.get(status, 0) + (
+        (20 if first <= 1000 else 10 if first <= 2000 else 0)
+        if status in (200, 401) and first is not None else 0)
+
+def report(groups, products, synthetic, rounds):
+    now = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z (%z)")
+    mapping = {}
+    for rows in groups:
+        for row in rows:
+            if row[3] and row[3] not in mapping:
+                mapping[row[3]] = f"出口 {chr(65+len(mapping))}" if len(mapping) < 26 else f"出口 {len(mapping)+1}"
+    rows = groups[0]
+    primary = [r[3] if expected(r,TARGETS[0]) else None for r in rows]
+    distinct = list(dict.fromkeys(ip for ip in primary if ip))
+    counts = {ip: primary.count(ip) for ip in distinct}
+    main_ip = max(counts, key=counts.get) if counts else None
+    valid = sum(counts.values())
+    paired = sum(bool(a and b) for a, b in zip(primary, primary[1:]))
+    switches = sum(bool(a and b and a != b) for a, b in zip(primary, primary[1:]))
+    fast = sum(expected(r,TARGETS[0]) and r[1] is not None and r[1] <= 1000 for r in rows)
+    exits = []
+    for ip, label in mapping.items():
+        times = [r[1] for r in rows if r[3] == ip and expected(r,TARGETS[0]) and r[1] is not None]
+        exits.append((label, counts.get(ip,0), sum(r[3] == ip and expected(r,TARGETS[1]) for r in groups[1]),
+                      fmt(median(times)), fmt(quantile(times))))
+    overview, detail = [], []
+    for target, samples in zip(TARGETS, groups):
+        good = valid_times(samples, target)
+        overview.append((target[0], target[2], f"{len(samples)}/{rounds}", pct(sum(expected(r,target) for r in samples), len(samples)),
+                         fmt(median(good)), fmt(quantile(good)), fmt(max(good) if good else None), sum(r[4]=="超时" for r in samples)))
+        for i, (status, first, total, ip, note) in enumerate(samples, 1):
+            detail.append((target[0], i, status or "无响应", fmt(first), fmt(total), mapping.get(ip, "—"), note or "—"))
+    prod = [(t[0], r[0] or "无响应", fmt(r[1]), score(r)) for t,r in zip(PRODUCTS,products)]
+    status = "模拟示例 · 非实测" if synthetic else "本次运行环境 · 匿名实测"
+    topology = f"{len(distinct)} 个可观测出口" if distinct else "出口未取得"
+    track = "".join(f'<b class="{"B" if ip != main_ip else ""}" title="第 {i} 轮">{mapping.get(ip,"—").split()[-1]}</b>' for i,ip in enumerate(primary,1))
+    css = (ROOT / "assets/report.css").read_text()
+    hero = """<svg viewBox="0 0 370 215" role="img" aria-label="出口拓扑示意">
+    <defs><pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><path d="M16 0H0V16" fill="none" stroke="#fff" opacity=".13"/></pattern></defs>
+    <rect x="18" y="20" width="330" height="175" rx="16" fill="url(#grid)" stroke="#fff" stroke-opacity=".35"/>
+    <path d="M96 109H177C213 109 201 65 243 65H288M177 109C213 109 201 153 243 153H288" fill="none" stroke="#fff" stroke-opacity=".85" stroke-width="2" stroke-dasharray="5 6"/>
+    <g fill="#ffe7e3"><circle cx="177" cy="109" r="6"/><circle cx="288" cy="65" r="9"/><circle cx="288" cy="153" r="9"/></g>
+    <rect x="54" y="90" width="42" height="30" rx="4" fill="none" stroke="#fff" stroke-width="2"/><path d="M65 127h20" stroke="#fff" stroke-width="2"/></svg>"""
+    labels = ", ".join(mapping[ip] for ip in distinct) or "—"
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IP 安全性检测 · 本机网络体检</title>
+<style>{css}
+.flow span{{min-width:110px}} .track{{grid-template-columns:repeat(auto-fit,minmax(24px,1fr))}} #chart{{height:auto}} .metrics div{{min-width:0}} .metrics b{{overflow-wrap:anywhere}} .flow small{{color:#735b60}}
 </style></head><body><main>
-<header class="hero"><div class="kicker">{mode}</div><h1>IP Reliability Report</h1>
-<h2>{conclusion}</h2><p>{summary}</p></header>
-<div class="grid">
-<section class="card"><h2>01 · Address and network context</h2><dl>{scope}</dl></section>
-<section class="card"><h2>02 · Reputation evidence</h2><div class="metrics">
-<div class="tile"><span>Abuse confidence</span><strong>{score_content}</strong></div>
-<div class="tile"><span>Reports in window</span><strong>{count_content}</strong></div></div><dl>{evidence}</dl></section>
-<section class="card"><h2>03 · Coverage gaps</h2><p>These placeholder blocks are deliberate. No values were collected.</p><dl>{unmeasured}</dl></section>
-<section class="card"><h2>04 · Interpretation &amp; next step</h2><p>{followup}</p>
-<p>This report does not establish speed, geographic accuracy, account eligibility, or service availability. Egress IP detection represents the route of the running Python process only.</p></section>
-</div></main></body></html>"""
+<nav><b>IP 安全性检测</b><div class="row"><a href="#samples">样本明细</a><a href="#review">复测指令</a></div></nav>
+<header><div><small>{status} · {html.escape(now)}</small><h1>一台设备，<br>{topology}</h1><p>看出口有没有切换、AI 入口通不通、慢在哪一轮。</p></div>{hero}</header>
+<div class="metrics"><div>ChatGPT 检测页出口数<b>{len(distinct) if valid else "—"}</b></div><div>主出口占比<b>{pct(counts.get(main_ip,0),valid)}</b></div><div>相邻有效轮次切换<b>{switches if paired else "—"}</b></div><div>首字节中位数<b>{fmt(median(valid_times(rows,TARGETS[0])))}</b></div></div>
+<section><h2><em>01</em>出口结构 · 请求从哪儿出去？</h2><div class="flow"><span>当前运行设备</span><em>→</em><span>沿用当前网络 / 代理<small>代理配置未读取</small></span><em>→</em><span>{labels}<small>由 ChatGPT trace 观察</small></span></div>
+<p>相邻两轮均取得出口才纳入切换计算，可比较 {paired} 对。路径图是示意，不推断中间网络拓扑。</p><div class="track">{track}</div></section>
+<section><h2><em>02</em>网络表现 · 慢在哪一轮？</h2><p>ChatGPT 检测页：1 秒内预期响应 {pct(fast,len(rows))}。曲线只画预期响应的首字节耗时，失败或未跑的轮次不补点。</p><div class="box"><h3>四个入口的首字节耗时</h3>{chart(groups)}</div>
+{table(("入口","预期 HTTP","已测/计划","预期响应率","中位","P95","最大","超时"),overview)}
+<p class="muted">P95 用最近秩法；中位/P95/最大只使用预期响应。HTTP 401 是模型列表的预期匿名响应。</p></section>
+<section><h2><em>03</em>出口档案 · 各自表现如何？</h2>
+{table(("脱敏出口","ChatGPT 命中","Cloudflare 命中","ChatGPT 中位","ChatGPT P95"),exits) if exits else '<p>没有从检测页取得有效公网出口。</p>'}
+<p class="muted">出口标签只对本报告有效。未查询地理位置、ASN、住宅属性和第三方信誉；不从 RTT 猜测。</p></section>
+<section><h2><em>04</em>四款 AI 产品入口 · 匿名响应</h2>{table(("产品","HTTP","首字节","入口分 / 100"),prod)}
+<p class="muted">收到响应记 40；200 加 40，401 加 10；仅 200 / 401 在 1 秒内加 20、2 秒内加 10。分数不代表登录、模型任务、封禁风险或产品体验。</p></section>
+<section id="samples"><h2>样本明细</h2><details><summary>展开各轮状态与耗时</summary>{table(("入口","轮次","HTTP","首字节","总耗时","出口","备注"),detail)}</details></section>
+<section id="review"><h2><em>05</em>下次复测 · 复制给 Harness</h2><div class="box"><div class="row"><b>Markdown</b><button id="copy" type="button">复制</button></div><pre><code id="prompt">{html.escape(RULE)}</code></pre></div></section>
+<footer>{status} · 不需要 API token · 公网出口以代号显示</footer></main>
+<script>
+document.querySelector('#copy').onclick=async function(){{
+ const el=document.querySelector('#prompt');
+ try {{ await navigator.clipboard.writeText(el.textContent); this.textContent='已复制'; }}
+ catch {{ const r=document.createRange(); r.selectNodeContents(el); const sel=getSelection(); sel.removeAllRanges(); sel.addRange(r); this.textContent='已选中，请手动复制'; }}
+}};
+</script></body></html>"""
 
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--demo", action="store_true", help="offline example with synthetic results")
-    mode.add_argument("--live", action="store_true", help="allow the requested external HTTPS lookups")
-    parser.add_argument("--ip", help="public IP you manage; skip egress detection")
-    parser.add_argument("--reputation", action="store_true", help="send the IP to AbuseIPDB")
-    parser.add_argument("--show-ip", action="store_true", help="write the unmasked IP to the local report")
-    parser.add_argument("--output", type=Path, default=Path("ip-score-report.html"))
-    args = parser.parse_args(argv)
-    if args.demo and (args.ip or args.reputation):
-        parser.error("--demo cannot be combined with --ip or --reputation")
-    if args.ip:
-        try:
-            args.ip = public_ip(args.ip)
-        except ValueError:
-            parser.error("--ip must be a public unicast IPv4 or IPv6 address")
-    result = collect(args)
-    args.output.write_text(render(result, args.show_ip, args.demo), encoding="utf-8")
-    print(f"Report written: {args.output}")
-    return 2 if not result[0] or (args.reputation and result[2] is None) else 0
+def main():
+    p = argparse.ArgumentParser(description="匿名测量当前设备的公网出口和 AI 入口，输出 HTML。")
+    modes = p.add_mutually_exclusive_group(required=True)
+    modes.add_argument("--live", action="store_true")
+    modes.add_argument("--demo", action="store_true")
+    p.add_argument("--output", type=Path, default=Path("ip-health.html"))
+    p.add_argument("--rounds", type=int, default=20, help="实测次数，1–20（默认 20）")
+    args = p.parse_args()
+    if not 1 <= args.rounds <= 20:
+        p.error("--rounds 必须在 1–20")
+    if args.demo:
+        groups, products = demo()
+    else:
+        if not shutil.which("curl"):
+            p.error("实测需要系统 curl")
+        # One active group per host. A denial stops further requests to that host.
+        by_host = {}
+        for i, target in enumerate(TARGETS):
+            by_host.setdefault(urlsplit(target[1]).hostname, []).append((i, target))
+        def host_groups(entries):
+            result = []
+            for i, target in entries:
+                samples = group(target, args.rounds, 3)
+                result.append((i, samples))
+                if samples[-1][0] in (403, 429):
+                    break
+            return result
+        groups = [[] for _ in TARGETS]
+        with concurrent.futures.ThreadPoolExecutor(max_workers=len(by_host)) as pool:
+            for batch in pool.map(host_groups, by_host.values()):
+                for i, samples in batch:
+                    groups[i] = samples
+        stops = {urlsplit(t[1]).hostname for t, g in zip(TARGETS, groups)
+                 if g and g[-1][0] in (403,429)}
+        products = []
+        for t in PRODUCTS:
+            host = urlsplit(t[1]).hostname
+            row = (0,None,None,None,"停止") if host in stops else probe(t)
+            products.append(row)
+            if row[0] in (403,429):
+                stops.add(host)
+    try:
+        with args.output.open("x", encoding="utf-8") as out:
+            out.write(report(groups, products, args.demo, 20 if args.demo else args.rounds))
+    except FileExistsError:
+        p.error("输出已存在，请使用新的 --output 文件名")
+    print(args.output)
+    return 0 if args.demo or any(expected(r,t) for t, rows in zip(TARGETS,groups) for r in rows) else 2
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -1,9 +1,9 @@
 ---
 name: ip-reliability-analysis
-description: Check public IP reputation or outbound egress IP, look up an AbuseIPDB abuse score, and generate a standalone HTML report. Use for IP reliability analysis, IP score, IP 信誉分, or 出口 IP 检测; not for account eligibility or service access tests.
+description: Measure the current device's outbound routes and anonymous AI endpoint connectivity, and generate a self-contained Chinese HTML report without API keys. Use for 出口 IP 检测, 出口切换, AI 入口连通性, or network latency; not for account eligibility, reputation, or ban prediction.
 ---
 
-1. Use `scripts/ip_score.py` from this skill's root. Use `--demo` for offline verification.
-2. For an authorized live run, state which services receive the IP. `--live` without `--ip` detects this process's egress via ipify. Add `--reputation` only when requested or authorized; this sends the IP to AbuseIPDB and requires the existing `ABUSEIPDB_API_KEY` environment variable. Do not request the key in chat or print it.
-3. Use `--output` with an approved local path. Keep default masking unless the user requests a full address. Treat status 2 as incomplete; do not infer a low score from missing data or retry through other services.
-4. Share the local report path and summarize source, time window, and limitations. Do not upload live reports or alter network settings.
+- Run on the device and with the proxy settings the user actually wants measured. Do not silently substitute a cloud host or change proxy settings.
+- Use `python3 scripts/ip_score.py --live`. It uses anonymous GETs to the listed first-party endpoints, without login, cookies, API tokens, or reputation APIs. Default: 20 attempts per primary endpoint, 3 seconds between attempts, 9 seconds per attempt. Stops the affected group on HTTP 403 or 429. Reports retain no raw IP by default.
+- Run `python3 scripts/ip_score.py --demo --output demo.html` for an offline, explicitly synthetic preview. For a live report, do not substitute demo data for blocked or missing checks.
+- Keep reports local unless separately asked to share. Give the file path and summarize observed variation, response rates and timing. An expected 401 proves the anonymous endpoint replied, not that the account or model works.

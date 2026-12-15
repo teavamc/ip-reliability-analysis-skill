@@ -1,50 +1,41 @@
 # IP Reliability Analysis Skill
 
-A Python CLI and reusable Agent Skill for public IP reputation checks, abuse score lookups, and outbound (egress) IP diagnostics. It generates a standalone HTML report with a masked address, provider score, report count, and source status.
+A local network check for AI tooling. See which public egress routes your process uses, how often they switch, and how long anonymous service endpoints take to respond. Generates a standalone HTML report. **No API key, account login, IP reputation API, or Python dependencies.**
 
-中文：检测公网出口 IP、查询 AbuseIPDB IP 信誉分，并生成本地 HTML 报告。适合 Codex 或支持 `SKILL.md` 的 Agent Harness。欢迎提 Issue 或 PR，示例请用模拟或已遮盖的地址。
+在要检测的电脑上跑，沿用当前网络和代理，生成红白 HTML 报告。看出口是否切换、入口是否可达，以及哪一轮变慢。
 
-## One-command run
+## Run
 
-From the checked-out repository (Python 3.9+, no packages required):
+Requires Python 3.9+ and system `curl`. Run from the repository root:
 
 ```sh
-python3 scripts/ip_score.py --live --reputation
+python3 scripts/ip_score.py --live
 ```
 
-Set `ABUSEIPDB_API_KEY` in your environment first to get a score. On Windows, replace `python3` with `py -3` if needed. Open `ip-score-report.html` after the command finishes. Exit code 2 means a requested check was unavailable; the report still contains its status. Exit code 0 with `--live` alone only means IP detection succeeded.
-
-- Offline preview: `python3 scripts/ip_score.py --demo --output demo.html`.
-- Detect egress only: `python3 scripts/ip_score.py --live`.
-- Check an IP you manage: add `--ip YOUR_PUBLIC_IP` to the one-command run. This skips ipify.
-- Live auto-detection queries [ipify](https://www.ipify.org/). `--reputation` sends the selected IP to [AbuseIPDB](https://docs.abuseipdb.com/). No upload of reports and no third-party lookup in demo mode. The report masks IPs by default; `--show-ip` is opt-in.
-- A score is a provider's 30-day signal, not a guarantee. Unknown is never treated as zero. A test reflects the network route of the process running it, not necessarily your browser's route.
+Open `ip-health.html` locally. On Windows use `py -3` if that is how Python is installed. For a quick check, add `--rounds 3`; the default is 20 rounds per main endpoint. Use `--output another-report.html` if a report already exists. Exit code 2 means none of the main endpoints returned an expected response; the report is still written.
 
 ## Report preview
 
-![Full screenshot of the generated HTML demo: summary, address and network context, reputation evidence, coverage gaps, and interpretation](docs/report-preview.png)
+[Download the complete HTML example](demo.html) and open it in a browser. The example is generated offline from synthetic data and marked as a demo.
 
-[Open the complete example HTML](demo.html) · Download it from GitHub and open it locally for the styled layout. All values in this example are synthetic; nothing was queried.
+| Section | What it shows |
+| --- | --- |
+| Route and IP switching | A/B exit labels, primary share, and changes between adjacent successful trace samples. |
+| Network performance | Four latency lines, expected response rate, median, P95, maximum, and timeouts. |
+| Exit comparison | Which detection endpoints saw each exit, and per-exit ChatGPT trace latency. |
+| AI product endpoints | Anonymous HTTP response and time to first byte for Gemini, ChatGPT, Codex, and Claude. |
+| Details and rerun | Per-request evidence and a copyable prompt for your Agent Harness. |
 
-> **DEMO · Provider returned a non-zero abuse score.** A score of **24 / 100** with **3 reports** in the example window is a provider signal, not a security or reliability verdict.
+Regenerate the offline preview with `python3 scripts/ip_score.py --demo --output demo-local.html`.
 
-| Report section | Example content | What it tells you |
-| --- | --- | --- |
-| **01 · Address and network context** | `192.0.2.x` · IPv4 · demo fixture. Country and network type: ▰ Not available | Which address was checked, how it was obtained, and what the source knows about it. |
-| **02 · Reputation evidence** | 24/100 · 3 reports · 30-day example · latest report: ▰ Not available | The score and supporting evidence, with the lookup provider and time window. |
-| **03 · Coverage gaps** | ▰ Routing / ASN · ▰ Latency and packet loss · ▰ Egress stability · ▰ Cross-provider comparison | Visible skeleton blocks mark tests this version did not run. No fabricated scores or charts. |
-| **04 · Interpretation & next step** | Check the last report date and consider whether the address is shared or recently reassigned. | What the evidence supports and what it cannot establish. |
+## What it tests and what it doesn't
 
-Missing data stays labeled **Not available** or **Not measured**. A missing score is never shown as zero.
+Anonymous GET requests go to ChatGPT and Cloudflare trace pages, the OpenAI and Codex model endpoints, and the AI product URLs listed above. It does not follow redirects or use cookies or authorization headers. It stops requests to a host when it observes a 403 or 429. This measures the route of the process running it, which can differ from your browser or cloud runner.
 
-## Use with Codex or another agent
+A 401 from a model endpoint is an expected anonymous response. It does **not** verify sign-in, model access, or whether a real task works. The report does not infer geolocation, residential status, reputation, or bans. It does not perform ICMP probes. Only anonymized exit labels are written to the report, and reports are not uploaded by the skill.
 
-Clone or download the repository. Give your agent [SKILL.md](SKILL.md) together with `scripts/ip_score.py` (or point it at the whole repository). In a skill-aware harness, install the folder using that harness's usual skill mechanism and select `ip-reliability-analysis`.
+## Use with an agent
 
-> Read `SKILL.md` and use `ip-reliability-analysis` to generate a local HTML report. Start with `--demo`; use live third-party lookups only if I authorize them. Keep the IP masked and do not upload the report.
+Give your agent [SKILL.md](SKILL.md) from the checked-out repository. Run it on the device you want to measure, not in a remote agent environment unless that is the network you want tested.
 
-### What does the score measure?
-
-It is the provider's reported abuse confidence (0–100), not a universal reliability, network speed, VPN detection, or service-eligibility score. Without a live reputation lookup the score is unknown. A zero is not a safety certification.
-
-The example and the runner contain no traffic captured from a real machine.
+Run the offline test suite with `python3 -m unittest discover -s tests -v`.
