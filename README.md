@@ -2,7 +2,7 @@
 
 A local network check for AI tooling. See which public egress routes your process uses, how often they switch, and how long anonymous service endpoints take to respond. Generates a standalone HTML report. **No API key, account login, IP reputation API, or Python dependencies.**
 
-在要检测的电脑上跑，沿用当前网络和代理，生成红白 HTML 报告。看出口是否切换、入口是否可达，以及哪一轮变慢。
+在要检测的电脑上跑，沿用当前网络和代理，生成红白 HTML 报告，默认英文，可切中文。看出口是否切换、入口是否可达，以及哪一轮变慢。
 
 ## Run
 
@@ -16,7 +16,9 @@ Open `ip-health.html` locally. On Windows use `py -3` if that is how Python is i
 
 ## Report preview
 
-[Download the complete HTML example](demo.html) and open it in a browser. The example is generated offline from synthetic data and marked as a demo.
+![Screenshot of the English offline demo report showing egress routes, latency, and AI endpoint results](docs/report-preview.png)
+
+[Download the complete HTML example](demo.html) and open it in a browser. The example is generated offline from synthetic data and marked as a demo. The report opens in English; use the top-right button to switch to Simplified Chinese.
 
 | Section | What it shows |
 | --- | --- |

@@ -1,5 +1,6 @@
 import importlib.util
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -43,6 +44,19 @@ class IpScoreTest(unittest.TestCase):
             self.assertIn(expected, report)
         for secret in ("8.8.8.8", "192.0.2.1", "192.0.2.2", "192.0.2.3"):
             self.assertNotIn(secret, report)
+
+    def test_bilingual_report(self):
+        groups, products = m.demo()
+        h = m.report(groups, products, True, 20)
+        english = h.split('id="report-en">', 1)[1].split('</main>', 1)[0]
+        chinese = h.split('id="report-zh" hidden>', 1)[1].split('</main>', 1)[0]
+        self.assertIsNone(re.search(r"[\u3400-\u9fff]", english))
+        self.assertIn("Offline demo", english)
+        self.assertIn("模拟示例", chinese)
+        self.assertIn('href="#samples-zh"', chinese)
+        self.assertIn('id="samples-zh"', chinese)
+        ids = re.findall(r' id="([^"]+)"', h)
+        self.assertEqual(len(ids), len(set(ids)))
 
     def test_live_entrypoint_fake_transport(self):
         with tempfile.TemporaryDirectory() as work:

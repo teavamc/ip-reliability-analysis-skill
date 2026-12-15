@@ -1,7 +1,13 @@
-name: Verify offline report
+name: Verify and capture offline report
 on:
   push:
     branches: [main]
+    paths:
+      - '.github/workflows/report-preview.yml'
+      - 'demo.html'
+      - 'scripts/**'
+      - 'assets/**'
+      - 'tests/**'
   pull_request:
   workflow_dispatch:
 permissions:
@@ -17,4 +23,49 @@ jobs:
           set -euo pipefail
           python3 -m unittest discover -s tests -v
           python3 scripts/ip_score.py --demo --output demo-ci.html
-          grep -q '模拟示例' demo-ci.html
+          cmp demo.html demo-ci.html
+      - name: Verify the language toggle in Chrome
+        run: |
+          set -euo pipefail
+          cp demo-ci.html language-test.html
+          cat >> language-test.html <<'JS'
+          <script>
+          const en = document.querySelector('#report-en');
+          const zh = document.querySelector('#report-zh');
+          const initial = !en.hidden && zh.hidden && document.documentElement.lang === 'en';
+          en.querySelector('[data-language]').click();
+          const switched = en.hidden && !zh.hidden && document.documentElement.lang === 'zh-CN';
+          zh.querySelector('[data-language]').click();
+          if (initial && switched && !en.hidden && zh.hidden && document.documentElement.lang === 'en') {
+            document.body.dataset.languageTest = 'passed';
+          }
+          </script>
+          JS
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --headless --no-sandbox --disable-gpu --disable-background-networking --dump-dom "file://$PWD/language-test.html" > language-test.dom
+          grep -q '<body data-language-test="passed">' language-test.dom
+  publish-preview:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Capture the English demo
+        run: |
+          set -euo pipefail
+          mkdir -p docs
+          chrome="$(command -v google-chrome || command -v chromium)"
+          "$chrome" --headless --no-sandbox --disable-gpu --disable-background-networking --hide-scrollbars --window-size=1160,2140 --screenshot="$PWD/docs/report-preview.png" "file://$PWD/demo.html"
+          test -s docs/report-preview.png
+      - name: Update the README image
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- docs/report-preview.png
+          git diff --cached --quiet && exit 0
+          git commit -m "Refresh screenshot of the English demo report"
+          git push origin HEAD:main

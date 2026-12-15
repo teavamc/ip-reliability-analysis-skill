@@ -4,6 +4,8 @@ import concurrent.futures
 import datetime as dt
 import html
 import ipaddress
+import json
+import re
 import math
 import os
 from pathlib import Path
@@ -153,8 +155,9 @@ def score(row):
         (20 if first <= 1000 else 10 if first <= 2000 else 0)
         if status in (200, 401) and first is not None else 0)
 
-def report(groups, products, synthetic, rounds):
-    now = dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z (%z)")
+def report_body(groups, products, synthetic, rounds):
+    now = None if synthetic else dt.datetime.now().astimezone().strftime("%Y-%m-%d %H:%M %Z (%z)")
+    stamp = f" · {html.escape(now)}" if now else ""
     mapping = {}
     for rows in groups:
         for row in rows:
@@ -185,7 +188,6 @@ def report(groups, products, synthetic, rounds):
     status = "模拟示例 · 非实测" if synthetic else "本次运行环境 · 匿名实测"
     topology = f"{len(distinct)} 个可观测出口" if distinct else "出口未取得"
     track = "".join(f'<b class="{"B" if ip != main_ip else ""}" title="第 {i} 轮">{mapping.get(ip,"—").split()[-1]}</b>' for i,ip in enumerate(primary,1))
-    css = (ROOT / "assets/report.css").read_text()
     hero = """<svg viewBox="0 0 370 215" role="img" aria-label="出口拓扑示意">
     <defs><pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><path d="M16 0H0V16" fill="none" stroke="#fff" opacity=".13"/></pattern></defs>
     <rect x="18" y="20" width="330" height="175" rx="16" fill="url(#grid)" stroke="#fff" stroke-opacity=".35"/>
@@ -193,12 +195,8 @@ def report(groups, products, synthetic, rounds):
     <g fill="#ffe7e3"><circle cx="177" cy="109" r="6"/><circle cx="288" cy="65" r="9"/><circle cx="288" cy="153" r="9"/></g>
     <rect x="54" y="90" width="42" height="30" rx="4" fill="none" stroke="#fff" stroke-width="2"/><path d="M65 127h20" stroke="#fff" stroke-width="2"/></svg>"""
     labels = ", ".join(mapping[ip] for ip in distinct) or "—"
-    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IP 安全性检测 · 本机网络体检</title>
-<style>{css}
-.flow span{{min-width:110px}} .track{{grid-template-columns:repeat(auto-fit,minmax(24px,1fr))}} #chart{{height:auto}} .metrics div{{min-width:0}} .metrics b{{overflow-wrap:anywhere}} .flow small{{color:#735b60}}
-</style></head><body><main>
-<nav><b>IP 安全性检测</b><div class="row"><a href="#samples">样本明细</a><a href="#review">复测指令</a></div></nav>
-<header><div><small>{status} · {html.escape(now)}</small><h1>一台设备，<br>{topology}</h1><p>看出口有没有切换、AI 入口通不通、慢在哪一轮。</p></div>{hero}</header>
+    return f"""<nav><b>IP 安全性检测</b><div class="row"><a href="#samples">样本明细</a><a href="#review">复测指令</a><button type="button" data-language>English</button></div></nav>
+<header><div><small>{status}{stamp}</small><h1>一台设备，<br>{topology}</h1><p>看出口有没有切换、AI 入口通不通、慢在哪一轮。</p></div>{hero}</header>
 <div class="metrics"><div>ChatGPT 检测页出口数<b>{len(distinct) if valid else "—"}</b></div><div>主出口占比<b>{pct(counts.get(main_ip,0),valid)}</b></div><div>相邻有效轮次切换<b>{switches if paired else "—"}</b></div><div>首字节中位数<b>{fmt(median(valid_times(rows,TARGETS[0])))}</b></div></div>
 <section><h2><em>01</em>出口结构 · 请求从哪儿出去？</h2><div class="flow"><span>当前运行设备</span><em>→</em><span>沿用当前网络 / 代理<small>代理配置未读取</small></span><em>→</em><span>{labels}<small>由 ChatGPT trace 观察</small></span></div>
 <p>相邻两轮均取得出口才纳入切换计算，可比较 {paired} 对。路径图是示意，不推断中间网络拓扑。</p><div class="track">{track}</div></section>
@@ -212,30 +210,88 @@ def report(groups, products, synthetic, rounds):
 <p class="muted">收到响应记 40；200 加 40，401 加 10；仅 200 / 401 在 1 秒内加 20、2 秒内加 10。分数不代表登录、模型任务、封禁风险或产品体验。</p></section>
 <section id="samples"><h2>样本明细</h2><details><summary>展开各轮状态与耗时</summary>{table(("入口","轮次","HTTP","首字节","总耗时","出口","备注"),detail)}</details></section>
 <section id="review"><h2><em>05</em>下次复测 · 复制给 Harness</h2><div class="box"><div class="row"><b>Markdown</b><button id="copy" type="button">复制</button></div><pre><code id="prompt">{html.escape(RULE)}</code></pre></div></section>
-<footer>{status} · 不需要 API token · 公网出口以代号显示</footer></main>
+<footer>{status} · 不需要 API token · 公网出口以代号显示</footer>"""
+
+
+EN_RULE = """Run on the device and network you want to measure:
+python3 scripts/ip_score.py --live --output ip-health.html
+
+Do not change network or proxy settings, send credentials, or follow redirects.
+Each main endpoint gets at most 20 attempts, with 3 seconds between attempts and a 9-second timeout. Stop requests to a host after HTTP 403 or 429.
+HTTP 401 is expected on anonymous model endpoints. It does not verify sign-in, model calls, or Codex tasks.
+Use trace responses to identify public exits. Leave unobserved IPs, reputation, and product behavior unreported."""
+
+
+def english_body(body):
+    translations = json.loads((ROOT / "assets/en.json").read_text(encoding="utf-8"))
+    pattern = re.compile("|".join(re.escape(k) for k in sorted(translations, key=len, reverse=True)))
+    body = body.replace(html.escape(RULE), html.escape(EN_RULE))
+    body = re.sub(r"(\d+) 个可观测出口",
+                  lambda m: f"{m[1]} public IP" + ("." if m[1] == "1" else "s."),
+                  body)
+    body = re.sub(r"相邻两轮均取得出口才纳入切换计算，可比较 (\d+) 对。",
+                  r"Counted changes only between consecutive rounds with a known exit (\1 comparable pairs). ", body)
+    body = re.sub(r"ChatGPT 检测页：1 秒内预期响应 (.*?)。",
+                  r"ChatGPT trace: \1 of requests returned the expected response within 1 second. ", body)
+    body = re.sub(r"第 (\d+) 轮", r"Round \1", body)
+    body = pattern.sub(lambda m: translations[m[0]], body)
+    return body.replace("data-language>English", 'data-language lang="zh-CN">&#20013;&#25991;')
+
+
+def report(groups, products, synthetic, rounds):
+    body = report_body(groups, products, synthetic, rounds)
+    css = (ROOT / "assets/report.css").read_text(encoding="utf-8").replace("#chart", ".chart").replace("#copy", ".copy")
+    body = body.replace('id="chart"', 'class="chart"').replace('id="copy"', 'class="copy"')
+    zh = body.replace('id="grid"', 'id="grid-zh"').replace('url(#grid)', 'url(#grid-zh)')
+    zh = re.sub(r'(id="|href="#)(samples|review|prompt)"', r'\1\2-zh"', zh)
+    en = english_body(body)
+    return f"""<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>IP Reliability Report</title>
+<style>{css}
+.flow span{{min-width:110px}} .track{{grid-template-columns:repeat(auto-fit,minmax(24px,1fr))}} .chart{{height:auto}} .metrics div{{min-width:0}} .metrics b{{overflow-wrap:anywhere}} .flow small{{color:#735b60}}
+main[lang=en]{{font-family:Georgia,"Times New Roman",serif}}
+[hidden]{{display:none!important}}
+</style></head><body>
+<main lang="en" id="report-en">{en}</main>
+<main lang="zh-CN" id="report-zh" hidden>{zh}</main>
 <script>
-document.querySelector('#copy').onclick=async function(){{
- const el=document.querySelector('#prompt');
- try {{ await navigator.clipboard.writeText(el.textContent); this.textContent='已复制'; }}
- catch {{ const r=document.createRange(); r.selectNodeContents(el); const sel=getSelection(); sel.removeAllRanges(); sel.addRange(r); this.textContent='已选中，请手动复制'; }}
-}};
+document.querySelectorAll('[data-language]').forEach(button => {{
+ button.addEventListener('click', () => {{
+  const zh = document.querySelector('#report-zh');
+  const en = document.querySelector('#report-en');
+  const toZh = zh.hidden;
+  zh.hidden = !toZh; en.hidden = toZh;
+  document.documentElement.lang = toZh ? 'zh-CN' : 'en';
+  document.title = toZh ? 'IP 安全性检测' : 'IP Reliability Report';
+  (toZh ? zh : en).querySelector('[data-language]').focus();
+ }});
+}});
+document.querySelectorAll('.copy').forEach(button => {{
+ button.addEventListener('click', async () => {{
+  const pane=button.closest('main');
+  const zh=pane.lang==='zh-CN';
+  const code=pane.querySelector('code');
+  try {{ await navigator.clipboard.writeText(code.textContent); button.textContent=zh?'已复制':'Copied'; }}
+  catch {{ const range=document.createRange(); range.selectNodeContents(code); const sel=getSelection(); sel.removeAllRanges(); sel.addRange(range); button.textContent=zh?'已选中，请手动复制':'Selected. Copy manually.'; }}
+ }});
+}});
 </script></body></html>"""
 
+
 def main():
-    p = argparse.ArgumentParser(description="匿名测量当前设备的公网出口和 AI 入口，输出 HTML。")
+    p = argparse.ArgumentParser(description="Measure this device’s egress and AI endpoints; write an HTML report.")
     modes = p.add_mutually_exclusive_group(required=True)
     modes.add_argument("--live", action="store_true")
     modes.add_argument("--demo", action="store_true")
     p.add_argument("--output", type=Path, default=Path("ip-health.html"))
-    p.add_argument("--rounds", type=int, default=20, help="实测次数，1–20（默认 20）")
+    p.add_argument("--rounds", type=int, default=20, help="Attempts per main endpoint, 1–20 (default: 20)")
     args = p.parse_args()
     if not 1 <= args.rounds <= 20:
-        p.error("--rounds 必须在 1–20")
+        p.error("--rounds must be between 1 and 20")
     if args.demo:
         groups, products = demo()
     else:
         if not shutil.which("curl"):
-            p.error("实测需要系统 curl")
+            p.error("live mode requires system curl")
         # One active group per host. A denial stops further requests to that host.
         by_host = {}
         for i, target in enumerate(TARGETS):
@@ -266,7 +322,7 @@ def main():
         with args.output.open("x", encoding="utf-8") as out:
             out.write(report(groups, products, args.demo, 20 if args.demo else args.rounds))
     except FileExistsError:
-        p.error("输出已存在，请使用新的 --output 文件名")
+        p.error("output already exists; pick another --output filename")
     print(args.output)
     return 0 if args.demo or any(expected(r,t) for t, rows in zip(TARGETS,groups) for r in rows) else 2
 
