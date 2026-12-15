@@ -118,7 +118,7 @@ def chart(groups):
     count = max(len(row) for row in traces)
     def point(i, v):
         return 55 + i * 880 / max(1, count - 1), 242 - v * 205 / top
-    svg = ['<svg id="chart" viewBox="0 0 970 276" role="img" aria-label="各轮首字节耗时折线">']
+    svg = ['<svg id="chart" viewBox="0 0 970 298" role="img" aria-label="各轮首字节耗时折线">']
     for i in range(5):
         tick = top * i / 4
         yy = 242 - i * 205 / 4
@@ -127,6 +127,7 @@ def chart(groups):
         xx, _ = point(i, 0)
         if count <= 20 or not i % 5:
             svg.append(f'<text x="{xx}" y="260" text-anchor="middle" font-size="11">{i+1}</text>')
+    svg.append('<text x="495" y="285" text-anchor="middle" font-size="12">各入口的请求序号</text>')
     for target, line, color in zip(TARGETS, traces, COLORS):
         prev = None
         for i, v in enumerate(line):
@@ -235,7 +236,7 @@ def english_body(body):
                   r"ChatGPT trace: \1 of requests returned the expected response within 1 second. ", body)
     body = re.sub(r"第 (\d+) 轮", r"Round \1", body)
     body = pattern.sub(lambda m: translations[m[0]], body)
-    return body.replace("data-language>English", 'data-language lang="zh-CN">&#20013;&#25991;')
+    return body.replace("data-language>English", 'data-language aria-label="Switch to Simplified Chinese">ZH')
 
 
 def report(groups, products, synthetic, rounds):

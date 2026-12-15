@@ -58,7 +58,7 @@ jobs:
           set -euo pipefail
           mkdir -p docs
           chrome="$(command -v google-chrome || command -v chromium)"
-          "$chrome" --headless --no-sandbox --disable-gpu --disable-background-networking --hide-scrollbars --window-size=1160,2140 --screenshot="$PWD/docs/report-preview.png" "file://$PWD/demo.html"
+          "$chrome" --headless --no-sandbox --disable-gpu --disable-background-networking --hide-scrollbars --window-size=1160,2830 --screenshot="$PWD/docs/report-preview.png" "file://$PWD/demo.html"
           test -s docs/report-preview.png
       - name: Update the README image
         run: |

@@ -55,5 +55,6 @@
   "未评分": "Not scored",
   "传输未完成": "Transfer incomplete",
   "无有效响应": "No valid response",
-  "无响应": "No response"
+  "无响应": "No response",
+  "各入口的请求序号": "Attempt number (per endpoint)"
 }
