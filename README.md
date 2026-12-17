@@ -14,6 +14,13 @@ python3 scripts/ip_score.py --live
 
 Open `ip-health.html` locally. On Windows use `py -3` if that is how Python is installed. For a quick check, add `--rounds 3`; the default is 20 rounds per main endpoint. Use `--output another-report.html` if a report already exists. Exit code 2 means none of the main endpoints returned an expected response; the report is still written.
 
+For a quick check in Windows PowerShell, use the Python launcher and open the report in your default browser. If `quick-check.html` already exists, change the filename in both commands.
+
+~~~powershell
+py -3 scripts/ip_score.py --live --rounds 3 --output quick-check.html
+Start-Process .\quick-check.html
+~~~
+
 ## Report preview
 
 ![Screenshot of the English offline demo report showing egress routes, latency, and AI endpoint results](docs/report-preview.png)
